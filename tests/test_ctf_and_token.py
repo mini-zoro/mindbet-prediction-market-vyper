@@ -481,3 +481,43 @@ def test_ctf_redeem_positions_all_three_outcomes(
     assert alice_logs[0]["args"]["payout"] == expected_alice_payout
     assert len(bob_logs) == 1
     assert bob_logs[0]["args"]["payout"] == expected_bob_payout
+
+
+def test_ctf_security_guards_zero_oracle_unprepared_merge_invalid_indexset(ctf_env: dict) -> None:
+    w3 = ctf_env["w3"]
+    ctf = ctf_env["ctf"]
+    usdc = ctf_env["usdc"]
+    oracle = ctf_env["oracle"]
+    alice = ctf_env["alice"]
+    question_id = ctf_env["question_id"]
+
+    # Zero-address oracle must revert
+    with expect_revert("invalid oracle"):
+        ctf.functions.prepareCondition(
+            "0x0000000000000000000000000000000000000000", question_id, 2
+        ).transact({"from": alice})
+
+    # Unprepared condition merge (even amount=0) must revert
+    cid = ctf.functions.getConditionId(oracle, question_id, 2).call()
+    with expect_revert("condition"):
+        ctf.functions.mergePositions(
+            usdc.address, ZERO_BYTES32, cid, [1, 2], 0
+        ).transact({"from": alice})
+
+    # Non-contract collateral must revert
+    send_tx(w3, ctf.functions.prepareCondition(oracle, question_id, 2))
+    with expect_revert("collateral"):
+        ctf.functions.splitPosition(
+            alice, ZERO_BYTES32, cid, [1, 2], 1_000_000
+        ).transact({"from": alice})
+
+    # Invalid indexSet (0 or > 3) on redeem must revert
+    send_tx(w3, ctf.functions.reportPayouts(question_id, [10_000, 0]), sender=oracle)
+    with expect_revert("invalid indexSet"):
+        ctf.functions.redeemPositions(
+            usdc.address, ZERO_BYTES32, cid, [0]
+        ).transact({"from": alice})
+    with expect_revert("invalid indexSet"):
+        ctf.functions.redeemPositions(
+            usdc.address, ZERO_BYTES32, cid, [4]
+        ).transact({"from": alice})

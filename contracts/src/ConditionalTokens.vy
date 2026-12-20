@@ -63,6 +63,7 @@ approvals: public(HashMap[address, HashMap[address, bool]])
 
 @external
 def prepareCondition(oracle: address, questionId: bytes32, outcomeSlotCount: uint256):
+    assert oracle != empty(address), "invalid oracle"
     assert outcomeSlotCount == 2, "only binary"
     conditionId: bytes32 = self._getConditionId(oracle, questionId, outcomeSlotCount)
     assert not self._prepared[conditionId], "prepared"
@@ -96,6 +97,7 @@ def reportPayouts(questionId: bytes32, payouts_: DynArray[uint256, 2]):
 
 
 @external
+@nonreentrant
 def splitPosition(
     collateralToken: address,
     parentCollectionId: bytes32,
@@ -103,9 +105,9 @@ def splitPosition(
     partition: DynArray[uint256, 4],
     amount: uint256,
 ):
+    assert collateralToken.is_contract, "collateral"
     assert len(partition) == 2 and partition[0] == 1 and partition[1] == 2, "binary partition"
     assert self._prepared[conditionId], "condition"
-    assert extcall IERC20(collateralToken).transferFrom(msg.sender, self, amount), "collateral"
     yes: uint256 = self._getPositionId(
         collateralToken, self._getCollectionId(parentCollectionId, conditionId, 1)
     )
@@ -114,6 +116,7 @@ def splitPosition(
     )
     self._balances[yes][msg.sender] += amount
     self._balances[no][msg.sender] += amount
+    assert extcall IERC20(collateralToken).transferFrom(msg.sender, self, amount), "collateral"
     log PositionSplit(
         stakeholder=msg.sender,
         collateralToken=collateralToken,
@@ -125,6 +128,7 @@ def splitPosition(
 
 
 @external
+@nonreentrant
 def mergePositions(
     collateralToken: address,
     parentCollectionId: bytes32,
@@ -132,7 +136,9 @@ def mergePositions(
     partition: DynArray[uint256, 4],
     amount: uint256,
 ):
+    assert collateralToken.is_contract, "collateral"
     assert len(partition) == 2 and partition[0] == 1 and partition[1] == 2, "binary partition"
+    assert self._prepared[conditionId], "condition"
     yes: uint256 = self._getPositionId(
         collateralToken, self._getCollectionId(parentCollectionId, conditionId, 1)
     )
@@ -156,16 +162,19 @@ def mergePositions(
 
 
 @external
+@nonreentrant
 def redeemPositions(
     collateralToken: address,
     parentCollectionId: bytes32,
     conditionId: bytes32,
     indexSets: DynArray[uint256, 4],
 ):
+    assert collateralToken.is_contract, "collateral"
     denominator: uint256 = self.payoutDenominator[conditionId]
     assert denominator > 0, "unresolved"
     payout: uint256 = 0
     for indexSet: uint256 in indexSets:
+        assert indexSet > 0 and indexSet <= 3, "invalid indexSet"
         positionId: uint256 = self._getPositionId(
             collateralToken, self._getCollectionId(parentCollectionId, conditionId, indexSet)
         )

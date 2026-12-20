@@ -98,6 +98,7 @@ show_status() {
 
 ACTION="start"
 RESTART_FLAG="${ANVIL_RESTART:-0}"
+SEED_FLAG="${VYPER_AUTO_SEED:-1}"
 for arg in "$@"; do
   case "$arg" in
     --stop)
@@ -109,8 +110,11 @@ for arg in "$@"; do
     --status)
       ACTION="status"
       ;;
+    --no-seed)
+      SEED_FLAG="0"
+      ;;
     *)
-      echo "Usage: $0 [--stop|--restart|--status]" >&2
+      echo "Usage: $0 [--stop|--restart|--status|--no-seed]" >&2
       exit 1
       ;;
   esac
@@ -197,6 +201,20 @@ if (( ! FE_READY )); then
   echo "Timed out waiting for Frontend on http://127.0.0.1:${FRONTEND_PORT}/" >&2
   tail -n 30 "$FRONTEND_LOG" >&2 || true
   exit 1
+fi
+
+if [[ "$SEED_FLAG" == "1" && -f "$SCRIPT_DIR/seed-demo-data.py" ]]; then
+  echo "[6/6] Seeding live CLOB orderbooks and demo trades..."
+  # Wait up to 20s for at least one OPEN market before seeding.
+  for _ in $(seq 1 20); do
+    if curl -fsS "http://127.0.0.1:${API_PORT}/api/v1/markets" 2>/dev/null | grep -q '"status":"OPEN"'; then
+      break
+    fi
+    sleep 1
+  done
+  ANVIL_RPC_URL="http://127.0.0.1:${ANVIL_PORT}" \
+  API_URL="http://127.0.0.1:${API_PORT}" \
+    "$PYTHON_BIN" "$SCRIPT_DIR/seed-demo-data.py" || echo "Warning: initial demo seeding skipped/partial."
 fi
 
 ANVIL_PID="$(tr -d '[:space:]' < "$ANVIL_PID_FILE" 2>/dev/null || echo 'external')"

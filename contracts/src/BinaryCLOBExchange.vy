@@ -148,6 +148,7 @@ def cancelOrder(order: Order):
 
 
 @external
+@nonreentrant
 def matchOrders(
     buy: Order,
     buySignature: Bytes[256],
@@ -171,6 +172,7 @@ def matchOrders(
 
 
 @external
+@nonreentrant
 def matchOrdersAtPrice(
     buy: Order,
     buySignature: Bytes[256],
@@ -369,6 +371,6 @@ def _validate(
     s: uint256 = convert(slice(signature, 32, 32), uint256)
     v: uint8 = convert(slice(signature, 64, 1), uint8)
     assert v == 27 or v == 28, "InvalidSignature"
-    assert s <= _SECP256K1_HALF_ORDER, "InvalidSignature"
+    assert s > 0 and s <= _SECP256K1_HALF_ORDER, "InvalidSignature"
     signer: address = ecrecover(orderHash, v, r, s)
     assert signer != empty(address) and signer == order.maker, "InvalidSignature"

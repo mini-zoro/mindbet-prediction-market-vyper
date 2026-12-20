@@ -69,11 +69,17 @@ def readPrice(boundary: uint64, maxAge: uint32) -> PriceObservation:
     self._check_sequencer()
 
     latest_round_id: uint80 = 0
-    _a: int256 = 0
-    _s: uint256 = 0
-    _u: uint256 = 0
+    latest_answer: int256 = 0
+    latest_started_at: uint256 = 0
+    latest_updated_at: uint256 = 0
     _air: uint80 = 0
-    latest_round_id, _a, _s, _u, _air = staticcall IAggregatorV3(feed).latestRoundData()
+    (
+        latest_round_id,
+        latest_answer,
+        latest_started_at,
+        latest_updated_at,
+        _air,
+    ) = staticcall IAggregatorV3(feed).latestRoundData()
     assert latest_round_id != 0, "NoHistoricalRound"
 
     selected_round: uint80 = 0
@@ -81,7 +87,11 @@ def readPrice(boundary: uint64, maxAge: uint32) -> PriceObservation:
     started_at: uint256 = 0
     updated_at: uint256 = 0
     selected_round, answer, started_at, updated_at = self._find_round_at_or_before(
-        latest_round_id, boundary
+        latest_round_id,
+        latest_answer,
+        latest_started_at,
+        latest_updated_at,
+        boundary,
     )
 
     assert (
@@ -135,28 +145,18 @@ def _check_sequencer():
 @view
 def _find_round_at_or_before(
     latest_round_id: uint80,
+    latest_answer: int256,
+    latest_started_at: uint256,
+    latest_updated_at: uint256,
     boundary: uint64,
 ) -> (uint80, int256, uint256, uint256):
     boundary_u256: uint256 = convert(boundary, uint256)
-    latest_id: uint80 = 0
-    latest_answer: int256 = 0
-    latest_started_at: uint256 = 0
-    latest_updated_at: uint256 = 0
-    _air: uint80 = 0
-    (
-        latest_id,
-        latest_answer,
-        latest_started_at,
-        latest_updated_at,
-        _air,
-    ) = staticcall IAggregatorV3(feed).latestRoundData()
     assert (
-        latest_id == latest_round_id
-        and latest_updated_at != 0
+        latest_updated_at != 0
         and latest_updated_at <= block.timestamp
     ), "InvalidRound"
     if latest_updated_at <= boundary_u256:
-        return (latest_id, latest_answer, latest_started_at, latest_updated_at)
+        return (latest_round_id, latest_answer, latest_started_at, latest_updated_at)
 
     latest_u256: uint256 = convert(latest_round_id, uint256)
     phase: uint16 = convert(latest_u256 >> 64, uint16)

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Lightweight HTTP + same-origin API proxy server for the MindBet Vyper frontend.
+"""Lightweight HTTP + same-origin API & RPC proxy server for the MindBet Vyper frontend.
 
 Serves static assets directly from the repository's shared `frontend/` directory,
-injects `window.MIND_BET_API_BASE` (same-origin) and `window.MIND_BET_ANVIL_RPC`
-into HTML responses, and proxies `/api/*` and `/healthz` to the Vyper Go API so
-browser requests never hit cross-origin CORS restrictions on port 13400.
+injects same-origin `window.MIND_BET_API_BASE` and `window.MIND_BET_ANVIL_RPC`
+globals into HTML responses, and proxies `/api/*`, `/healthz`, and `/rpc` so
+browser requests never hit CORS or IPv4/IPv6 `localhost` mismatch issues.
 """
 
 from __future__ import annotations
@@ -41,11 +41,11 @@ HOP_BY_HOP_HEADERS = {
 }
 
 
-def build_injection_script(anvil_rpc: str) -> bytes:
+def build_injection_script() -> bytes:
     snippet = (
         "<script>"
         "window.MIND_BET_API_BASE=window.location.origin;"
-        f"window.MIND_BET_ANVIL_RPC={json.dumps(anvil_rpc)};"
+        'window.MIND_BET_ANVIL_RPC=window.location.origin+"/rpc";'
         "</script>\n"
     )
     return snippet.encode("utf-8")
@@ -62,23 +62,41 @@ def inject_html(raw: bytes, injection: bytes) -> bytes:
 def make_handler(
     frontend_dir: Path, api_base: str, anvil_rpc: str
 ) -> type[BaseHTTPRequestHandler]:
-    injection = build_injection_script(anvil_rpc)
+    injection = build_injection_script()
     base_resolved = frontend_dir.resolve()
-    upstream_base = api_base.rstrip("/")
+    upstream_api = api_base.rstrip("/")
+    upstream_rpc = anvil_rpc.rstrip("/")
 
     class VyperFrontendHandler(BaseHTTPRequestHandler):
+        def _safe_write(self, data: bytes) -> None:
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def _safe_end_headers(self) -> bool:
+            try:
+                self.end_headers()
+                return True
+            except (BrokenPipeError, ConnectionResetError):
+                return False
+
         def _is_api_path(self) -> bool:
             path = urlsplit(self.path).path
             return path == "/healthz" or path.startswith("/api/")
 
-        def _proxy_api(self, method: str) -> None:
-            target_url = f"{upstream_base}{self.path}"
+        def _is_rpc_path(self) -> bool:
+            path = urlsplit(self.path).path
+            return path == "/rpc" or path == "/rpc/"
+
+        def _proxy(self, method: str, target_url: str, label: str) -> None:
             length = int(self.headers.get("Content-Length", "0") or "0")
             body = self.rfile.read(length) if length > 0 else None
 
             headers: dict[str, str] = {}
             for key, value in self.headers.items():
-                if key.lower() not in HOP_BY_HOP_HEADERS and key.lower() != "origin":
+                low = key.lower()
+                if low not in HOP_BY_HOP_HEADERS and low != "origin":
                     headers[key] = value
 
             req = urllib.request.Request(
@@ -97,13 +115,12 @@ def make_handler(
                 status = err.code
                 resp_headers = list(err.headers.items())
             except Exception as exc:  # noqa: BLE001
-                err_body = json.dumps({"error": f"Vyper API proxy error: {exc}"}).encode("utf-8")
+                err_body = json.dumps({"error": f"Vyper {label} proxy error: {exc}"}).encode("utf-8")
                 self.send_response(HTTPStatus.BAD_GATEWAY)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(err_body)))
-                self.end_headers()
-                if method != "HEAD":
-                    self.wfile.write(err_body)
+                if self._safe_end_headers() and method != "HEAD":
+                    self._safe_write(err_body)
                 return
 
             self.send_response(status)
@@ -113,9 +130,8 @@ def make_handler(
                     continue
                 self.send_header(key, value)
             self.send_header("Content-Length", str(len(resp_body)))
-            self.end_headers()
-            if method != "HEAD":
-                self.wfile.write(resp_body)
+            if self._safe_end_headers() and method != "HEAD":
+                self._safe_write(resp_body)
 
         def _resolve_file(self) -> Path | None:
             raw_path = urlsplit(self.path).path
@@ -154,9 +170,8 @@ def make_handler(
                 self.send_response(HTTPStatus.NOT_FOUND)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                if send_body:
-                    self.wfile.write(body)
+                if self._safe_end_headers() and send_body:
+                    self._safe_write(body)
                 return
 
             content = file_path.read_bytes()
@@ -174,40 +189,54 @@ def make_handler(
             self.send_header("Content-Length", str(len(content)))
             if is_html:
                 self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            if send_body:
-                self.wfile.write(content)
+            if self._safe_end_headers() and send_body:
+                self._safe_write(content)
 
         def do_GET(self) -> None:  # noqa: N802
             if self._is_api_path():
-                self._proxy_api("GET")
+                self._proxy("GET", f"{upstream_api}{self.path}", "API")
                 return
             self._serve(send_body=True)
 
         def do_HEAD(self) -> None:  # noqa: N802
             if self._is_api_path():
-                self._proxy_api("HEAD")
+                self._proxy("HEAD", f"{upstream_api}{self.path}", "API")
                 return
             self._serve(send_body=False)
 
         def do_POST(self) -> None:  # noqa: N802
+            if self._is_rpc_path():
+                self._proxy("POST", upstream_rpc, "Anvil RPC")
+                return
             if self._is_api_path():
-                self._proxy_api("POST")
+                self._proxy("POST", f"{upstream_api}{self.path}", "API")
+                return
+            self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+
+        def do_PUT(self) -> None:  # noqa: N802
+            if self._is_api_path():
+                self._proxy("PUT", f"{upstream_api}{self.path}", "API")
+                return
+            self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            if self._is_api_path():
+                self._proxy("PATCH", f"{upstream_api}{self.path}", "API")
                 return
             self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
 
         def do_DELETE(self) -> None:  # noqa: N802
             if self._is_api_path():
-                self._proxy_api("DELETE")
+                self._proxy("DELETE", f"{upstream_api}{self.path}", "API")
                 return
             self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             if self._is_api_path():
-                self._proxy_api("OPTIONS")
+                self._proxy("OPTIONS", f"{upstream_api}{self.path}", "API")
                 return
             self.send_response(HTTPStatus.NO_CONTENT)
-            self.end_headers()
+            self._safe_end_headers()
 
         def log_message(self, fmt: str, *args: object) -> None:
             sys.stdout.write(
@@ -245,7 +274,7 @@ def main() -> int:
         "--anvil-rpc",
         default=os.environ.get(
             "VYPER_ANVIL_RPC",
-            f"http://localhost:{os.environ.get('VYPER_ANVIL_PORT', '28545')}",
+            f"http://127.0.0.1:{os.environ.get('VYPER_ANVIL_PORT', '28545')}",
         ),
     )
     parser.add_argument(
@@ -266,7 +295,7 @@ def main() -> int:
         flush=True,
     )
     print(
-        f"  Same-origin API proxy -> {args.api_base} | ANVIL_RPC={args.anvil_rpc}",
+        f"  Same-origin proxies: /api/* -> {args.api_base} | /rpc -> {args.anvil_rpc}",
         flush=True,
     )
     try:

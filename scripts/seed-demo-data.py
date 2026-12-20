@@ -231,40 +231,43 @@ def main() -> int:
             ((down_mid + 8) * 10_000, 60),
         ]
 
-        for price, qty in up_bids:
-            salt += 1
-            post_order(m, w3, exchange_addr, buyer_maker, "UP", "BUY", price, qty, expiry, salt)
-        for price, qty in up_asks:
-            salt += 1
-            post_order(m, w3, exchange_addr, seller_maker, "UP", "SELL", price, qty, expiry, salt)
-        for price, qty in down_bids:
-            salt += 1
-            post_order(m, w3, exchange_addr, buyer_maker, "DOWN", "BUY", price, qty, expiry, salt)
-        for price, qty in down_asks:
-            salt += 1
-            post_order(m, w3, exchange_addr, seller_maker, "DOWN", "SELL", price, qty, expiry, salt)
+        try:
+            for price, qty in up_bids:
+                salt += 1
+                post_order(m, w3, exchange_addr, buyer_maker, "UP", "BUY", price, qty, expiry, salt)
+            for price, qty in up_asks:
+                salt += 1
+                post_order(m, w3, exchange_addr, seller_maker, "UP", "SELL", price, qty, expiry, salt)
+            for price, qty in down_bids:
+                salt += 1
+                post_order(m, w3, exchange_addr, buyer_maker, "DOWN", "BUY", price, qty, expiry, salt)
+            for price, qty in down_asks:
+                salt += 1
+                post_order(m, w3, exchange_addr, seller_maker, "DOWN", "SELL", price, qty, expiry, salt)
 
-        # Execute 1 real on-chain trade (buy 5 UP shares at best ask) so Volume & Last Trade populate!
-        best_ask_price = up_asks[0][0]
-        salt += 1
-        trade = post_order(
-            m,
-            w3,
-            exchange_addr,
-            taker_acct,
-            "UP",
-            "BUY",
-            best_ask_price,
-            5,
-            expiry,
-            salt,
-            order_type="MARKET",
-            tif="IOC",
-        )
-        tx = (trade.get("transactionHashes") or [""])[0]
-        print(
-            f"  [seeded] {m['id']:<28} mid={mid_cents}c  bids=4/3  asks=4/3  trade_tx={tx[:14]}..."
-        )
+            # Execute 1 real on-chain trade (buy 5 UP shares at best ask) so Volume & Last Trade populate!
+            best_ask_price = up_asks[0][0]
+            salt += 1
+            trade = post_order(
+                m,
+                w3,
+                exchange_addr,
+                taker_acct,
+                "UP",
+                "BUY",
+                best_ask_price,
+                5,
+                expiry,
+                salt,
+                order_type="MARKET",
+                tif="IOC",
+            )
+            tx = (trade.get("transactionHashes") or [""])[0]
+            print(
+                f"  [seeded] {m['id']:<28} mid={mid_cents}c  bids=4/3  asks=4/3  trade_tx={tx[:14]}..."
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [warn] skipped {m['id']}: {exc}")
 
     print("Done seeding live Vyper Anvil CLOB orderbooks and trades!")
     return 0

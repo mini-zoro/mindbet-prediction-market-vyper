@@ -780,13 +780,16 @@ def main() -> int:
         r"MIND_BET_API_BASE\s*=\s*(?:(['\"])([^'\"]+)\1|(window\.location\.origin))",
         fe_html,
     )
-    rpc_match = re.search(r"MIND_BET_ANVIL_RPC\s*=\s*(['\"])([^'\"]+)\1", fe_html)
+    rpc_match = re.search(
+        r"MIND_BET_ANVIL_RPC\s*=\s*(?:(['\"])([^'\"]+)\1|(window\.location\.origin\s*\+\s*['\"]/rpc['\"]))",
+        fe_html,
+    )
     if not api_match or not rpc_match:
         raise RuntimeError(
             "Frontend HTML missing injected MIND_BET_API_BASE or MIND_BET_ANVIL_RPC"
         )
     injected_api = api_match.group(2) or api_match.group(3)
-    injected_rpc = rpc_match.group(2)
+    injected_rpc = rpc_match.group(2) or rpc_match.group(3)
     if injected_api == "window.location.origin":
         proxied = requests.get(f"{FRONTEND_URL}/api/v1/config", timeout=15)
         if proxied.status_code != 200 or proxied.json().get("settlementOracle", {}).get("mode") != "chainlink-feed":
@@ -795,7 +798,15 @@ def main() -> int:
         raise RuntimeError(
             f"Frontend MIND_BET_API_BASE={injected_api!r} does not target Vyper API port {api_port}"
         )
-    if anvil_port and f":{anvil_port}" not in injected_rpc:
+    if "/rpc" in injected_rpc and "window.location.origin" in injected_rpc:
+        rpc_proxied = requests.post(
+            f"{FRONTEND_URL}/rpc",
+            json={"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []},
+            timeout=15,
+        )
+        if rpc_proxied.status_code != 200 or int(rpc_proxied.json().get("result", "0x0"), 16) != EXPECTED_CHAIN_ID:
+            raise RuntimeError("Frontend same-origin /rpc proxy check failed")
+    elif anvil_port and f":{anvil_port}" not in injected_rpc:
         raise RuntimeError(
             f"Frontend MIND_BET_ANVIL_RPC={injected_rpc!r} does not target Vyper Anvil port {anvil_port}"
         )

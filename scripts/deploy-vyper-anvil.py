@@ -391,22 +391,29 @@ def main() -> int:
             )
         )
 
-    # Seed historical rounds covering the last 25h + recent boundaries on all 5 feeds.
-    for seed_ts in seed_timestamps[:-1]:
-        for asset, price_e8 in INITIAL_FEED_PRICES_E8.items():
-            feed_key = f"{asset}LocalTwapFeed"
-            s2_calls.append(
-                runner.submit_call(
-                    publisher, contracts[feed_key], "publish", price_e8, seed_ts
-                )
-            )
-
     s2_all_hashes = [item[1] for item in s2_deploys] + s2_calls
     s2_receipts = runner.mine_stage(s2_all_hashes)
     for (key, _, artifact), receipt in zip(s2_deploys, s2_receipts[: len(s2_deploys)]):
         addr = Web3.to_checksum_address(receipt["contractAddress"])
         deployed[key] = addr
         contracts[key] = w3.eth.contract(address=addr, abi=artifact["abi"])
+
+    # Seed historical rounds in bounded gas chunks (<= 40 txs/block) so large
+    # multi-asset backfills never risk exceeding Anvil's 30M block gas limit.
+    seed_batch: list[str] = []
+    for seed_ts in seed_timestamps[:-1]:
+        for asset, price_e8 in INITIAL_FEED_PRICES_E8.items():
+            feed_key = f"{asset}LocalTwapFeed"
+            seed_batch.append(
+                runner.submit_call(
+                    publisher, contracts[feed_key], "publish", price_e8, seed_ts
+                )
+            )
+            if len(seed_batch) >= 40:
+                runner.mine_stage(seed_batch)
+                seed_batch = []
+    if seed_batch:
+        runner.mine_stage(seed_batch)
 
     # ------------------------------------------------------------------
     # Stage 3: MarketController, BinaryCLOBExchange, Seed Round 2
