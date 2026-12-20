@@ -1,0 +1,19 @@
+# Python virtualenv & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Compiled contract artifacts (regenerated via contracts/compile.py)
+contracts/build/
+
+# Local runtime state, logs, PIDs, and ephemeral manifests
+data/
+deployments/*.json
+*.log
+*.pid
+
+# Environment / OS files
+.env
+.env.*
+.DS_Store
