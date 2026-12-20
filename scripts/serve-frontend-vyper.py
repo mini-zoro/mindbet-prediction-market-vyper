@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Lightweight HTTP server for the MindBet Vyper frontend.
+"""Lightweight HTTP + same-origin API proxy server for the MindBet Vyper frontend.
 
-Serves static assets directly from the repository's shared `frontend/` directory
-and injects `window.MIND_BET_API_BASE` and `window.MIND_BET_ANVIL_RPC` into HTML
-responses so the Vyper stack runs cleanly on dedicated ports without duplicating
-frontend assets.
+Serves static assets directly from the repository's shared `frontend/` directory,
+injects `window.MIND_BET_API_BASE` (same-origin) and `window.MIND_BET_ANVIL_RPC`
+into HTML responses, and proxies `/api/*` and `/healthz` to the Vyper Go API so
+browser requests never hit cross-origin CORS restrictions on port 13400.
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ import mimetypes
 import os
 import posixpath
 import sys
+import urllib.error
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,11 +27,24 @@ from urllib.parse import unquote, urlsplit
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 FRONTEND_DIR = ROOT_DIR / "frontend"
 
+HOP_BY_HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "host",
+    "content-length",
+}
 
-def build_injection_script(api_base: str, anvil_rpc: str) -> bytes:
+
+def build_injection_script(anvil_rpc: str) -> bytes:
     snippet = (
         "<script>"
-        f"window.MIND_BET_API_BASE={json.dumps(api_base)};"
+        "window.MIND_BET_API_BASE=window.location.origin;"
         f"window.MIND_BET_ANVIL_RPC={json.dumps(anvil_rpc)};"
         "</script>\n"
     )
@@ -44,11 +59,64 @@ def inject_html(raw: bytes, injection: bytes) -> bytes:
     return injection + raw
 
 
-def make_handler(frontend_dir: Path, api_base: str, anvil_rpc: str) -> type[BaseHTTPRequestHandler]:
-    injection = build_injection_script(api_base, anvil_rpc)
+def make_handler(
+    frontend_dir: Path, api_base: str, anvil_rpc: str
+) -> type[BaseHTTPRequestHandler]:
+    injection = build_injection_script(anvil_rpc)
     base_resolved = frontend_dir.resolve()
+    upstream_base = api_base.rstrip("/")
 
     class VyperFrontendHandler(BaseHTTPRequestHandler):
+        def _is_api_path(self) -> bool:
+            path = urlsplit(self.path).path
+            return path == "/healthz" or path.startswith("/api/")
+
+        def _proxy_api(self, method: str) -> None:
+            target_url = f"{upstream_base}{self.path}"
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = self.rfile.read(length) if length > 0 else None
+
+            headers: dict[str, str] = {}
+            for key, value in self.headers.items():
+                if key.lower() not in HOP_BY_HOP_HEADERS and key.lower() != "origin":
+                    headers[key] = value
+
+            req = urllib.request.Request(
+                target_url,
+                data=body,
+                headers=headers,
+                method=method,
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    resp_body = resp.read()
+                    status = resp.status
+                    resp_headers = list(resp.getheaders())
+            except urllib.error.HTTPError as err:
+                resp_body = err.read()
+                status = err.code
+                resp_headers = list(err.headers.items())
+            except Exception as exc:  # noqa: BLE001
+                err_body = json.dumps({"error": f"Vyper API proxy error: {exc}"}).encode("utf-8")
+                self.send_response(HTTPStatus.BAD_GATEWAY)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err_body)))
+                self.end_headers()
+                if method != "HEAD":
+                    self.wfile.write(err_body)
+                return
+
+            self.send_response(status)
+            for key, value in resp_headers:
+                low = key.lower()
+                if low in HOP_BY_HOP_HEADERS or low.startswith("access-control-"):
+                    continue
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(resp_body)))
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(resp_body)
+
         def _resolve_file(self) -> Path | None:
             raw_path = urlsplit(self.path).path
             clean_path = posixpath.normpath(unquote(raw_path))
@@ -111,10 +179,35 @@ def make_handler(frontend_dir: Path, api_base: str, anvil_rpc: str) -> type[Base
                 self.wfile.write(content)
 
         def do_GET(self) -> None:  # noqa: N802
+            if self._is_api_path():
+                self._proxy_api("GET")
+                return
             self._serve(send_body=True)
 
         def do_HEAD(self) -> None:  # noqa: N802
+            if self._is_api_path():
+                self._proxy_api("HEAD")
+                return
             self._serve(send_body=False)
+
+        def do_POST(self) -> None:  # noqa: N802
+            if self._is_api_path():
+                self._proxy_api("POST")
+                return
+            self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            if self._is_api_path():
+                self._proxy_api("DELETE")
+                return
+            self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            if self._is_api_path():
+                self._proxy_api("OPTIONS")
+                return
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.end_headers()
 
         def log_message(self, fmt: str, *args: object) -> None:
             sys.stdout.write(
@@ -145,7 +238,7 @@ def main() -> int:
         "--api-base",
         default=os.environ.get(
             "VYPER_API_BASE",
-            f"http://localhost:{os.environ.get('VYPER_API_PORT', '18188')}",
+            f"http://127.0.0.1:{os.environ.get('VYPER_API_PORT', '18188')}",
         ),
     )
     parser.add_argument(
@@ -173,7 +266,7 @@ def main() -> int:
         flush=True,
     )
     print(
-        f"  Injected API_BASE={args.api_base} | ANVIL_RPC={args.anvil_rpc}",
+        f"  Same-origin API proxy -> {args.api_base} | ANVIL_RPC={args.anvil_rpc}",
         flush=True,
     )
     try:

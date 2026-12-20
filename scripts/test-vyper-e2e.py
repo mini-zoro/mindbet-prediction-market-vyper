@@ -776,15 +776,22 @@ def main() -> int:
     api_port = urlparse(API_URL).port
     anvil_port = urlparse(ANVIL_RPC_URL).port
 
-    api_match = re.search(r"MIND_BET_API_BASE\s*=\s*(['\"])([^'\"]+)\1", fe_html)
+    api_match = re.search(
+        r"MIND_BET_API_BASE\s*=\s*(?:(['\"])([^'\"]+)\1|(window\.location\.origin))",
+        fe_html,
+    )
     rpc_match = re.search(r"MIND_BET_ANVIL_RPC\s*=\s*(['\"])([^'\"]+)\1", fe_html)
     if not api_match or not rpc_match:
         raise RuntimeError(
             "Frontend HTML missing injected MIND_BET_API_BASE or MIND_BET_ANVIL_RPC"
         )
-    injected_api = api_match.group(2)
+    injected_api = api_match.group(2) or api_match.group(3)
     injected_rpc = rpc_match.group(2)
-    if api_port and f":{api_port}" not in injected_api:
+    if injected_api == "window.location.origin":
+        proxied = requests.get(f"{FRONTEND_URL}/api/v1/config", timeout=15)
+        if proxied.status_code != 200 or proxied.json().get("settlementOracle", {}).get("mode") != "chainlink-feed":
+            raise RuntimeError("Frontend same-origin /api/v1/config proxy check failed")
+    elif api_port and f":{api_port}" not in injected_api:
         raise RuntimeError(
             f"Frontend MIND_BET_API_BASE={injected_api!r} does not target Vyper API port {api_port}"
         )
